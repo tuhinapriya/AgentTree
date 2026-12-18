@@ -4,18 +4,21 @@ import signal
 import subprocess
 import sys
 import threading
+import queue
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
 import psutil
 
+from backend.app.config import AppConfig
 from backend.app.services.demo_policy import EventOrigin
 
 
 class SupervisorService:
     def __init__(self, database):
         self.database = database
+        self.config = AppConfig.from_env()
         self.gateway = None
         self.processes: dict[str, dict[str, Any]] = {}
 
@@ -253,18 +256,21 @@ class SupervisorService:
         if task and credential:
             worker_env["AGENTTREE_TASK"] = task
             worker_env["AGENTTREE_CREDENTIAL"] = credential
-            worker_env["AGENTTREE_BASE_URL"] = os.getenv("AGENTTREE_BASE_URL", "http://127.0.0.1:8000")
+            worker_env["AGENTTREE_BASE_URL"] = self.config.agenttree_base_url
+            worker_env["AGENTTREE_WORKER_MAX_TURNS"] = str(self.config.worker_max_turns)
+            worker_env["AGENTTREE_WORKER_REQUEST_TIMEOUT_SECONDS"] = str(self.config.worker_request_timeout_seconds)
+            worker_env["AGENTTREE_WORKER_MODEL_TIMEOUT_SECONDS"] = str(self.config.worker_model_timeout_seconds)
         process = subprocess.Popen(
             command,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
             text=True,
             env=worker_env,
             start_new_session=True,
         )
         try:
-            ready_line = process.stdout.readline() if process.stdout is not None else ""
+            ready_line = self._read_worker_ready_line(process, self.config.worker_ready_timeout_seconds)
             ready = json.loads(ready_line)
             if (
                 ready.get("type") != "WORKER_READY"
@@ -274,12 +280,45 @@ class SupervisorService:
                 or ready.get("pid") != process.pid
             ):
                 raise RuntimeError("Worker startup identity did not match the supervisor assignment")
-        except Exception:
+        except Exception as exc:
             process.terminate()
             process.wait(timeout=5)
+            stderr = ""
+            if process.stderr is not None:
+                stderr = process.stderr.read(1000).strip()
             if process.stdout is not None:
                 process.stdout.close()
-            raise
+            if process.stderr is not None:
+                process.stderr.close()
+            detail = f" ({stderr})" if stderr else ""
+            raise RuntimeError(f"Worker failed to become ready{detail}") from exc
         if process.stdout is not None:
             process.stdout.close()
+        if process.stderr is not None:
+            process.stderr.close()
         return process, ready
+
+    @staticmethod
+    def _read_worker_ready_line(process: subprocess.Popen, timeout_seconds: int) -> str:
+        if process.stdout is None:
+            raise RuntimeError("Worker stdout is unavailable")
+        result: queue.Queue[tuple[str, str | Exception]] = queue.Queue(maxsize=1)
+
+        def _reader() -> None:
+            try:
+                line = process.stdout.readline()
+                result.put(("line", line))
+            except Exception as exc:
+                result.put(("error", exc))
+
+        thread = threading.Thread(target=_reader, daemon=True)
+        thread.start()
+        try:
+            result_type, value = result.get(timeout=timeout_seconds)
+        except queue.Empty as exc:
+            raise RuntimeError(f"Worker did not emit WORKER_READY within {timeout_seconds}s") from exc
+        if result_type == "error":
+            raise RuntimeError("Worker startup stream failed") from value  # type: ignore[arg-type]
+        if not isinstance(value, str) or not value.strip():
+            raise RuntimeError("Worker exited before signaling readiness")
+        return value

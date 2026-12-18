@@ -1,19 +1,18 @@
 from __future__ import annotations
 
 import importlib.util
-import os
 from typing import Any
+
+from backend.app.config import AppConfig
 
 
 class AWSObservabilityService:
     def __init__(self, database):
         self.database = database
+        self.config = AppConfig.from_env()
         self.records_by_run: dict[str, list[dict[str, Any]]] = {}
         self._boto3_available = importlib.util.find_spec("boto3") is not None
-        self._aws_enabled = self._boto3_available and bool(
-            os.getenv("AWS_ACCESS_KEY_ID")
-            and os.getenv("AWS_SECRET_ACCESS_KEY")
-        )
+        self._aws_enabled = self._boto3_available and self.config.aws_credentials_present
 
     @property
     def aws_enabled(self) -> bool:

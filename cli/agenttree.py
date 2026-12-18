@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 import urllib.error
@@ -16,7 +17,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 
-DEFAULT_BASE_URL = "http://127.0.0.1:8000"
+DEFAULT_BASE_URL = os.getenv("AGENTTREE_BASE_URL", "http://127.0.0.1:8000")
 DEFAULT_AGENTS = [
     ("parent-agent", "parent", None, []),
     ("order-agent", "order", "parent-agent", ["read_order", "stage_refund", "read_orders", "process_order"]),

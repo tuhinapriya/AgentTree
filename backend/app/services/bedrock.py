@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import os
 from typing import Any
 
+from backend.app.config import AppConfig
 from backend.app.services.demo_policy import (
     BRANCH_POLICIES,
     TOOL_READ_ACCOUNT,
@@ -18,16 +18,15 @@ from backend.app.services.demo_policy import (
 class BedrockService:
     def __init__(self, database):
         self.database = database
+        self.config = AppConfig.from_env()
         self.supported_roles = {"order", "account"}
         self.role_aliases = {
             "order": ["order", "fulfillment", "shipment"],
             "account": ["account", "billing", "customer"],
         }
-        self.model_id = os.getenv("AWS_BEDROCK_MODEL_ID", "amazon.nova-micro-v1:0")
+        self.model_id = self.config.aws_bedrock_model_id
         self._boto3_available = importlib.util.find_spec("boto3") is not None
-        self._aws_ready = self._boto3_available and all(
-            os.getenv(key) for key in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY")
-        )
+        self._aws_ready = self._boto3_available and self.config.aws_credentials_present
 
     def delegate(self, run_id: str, parent_agent_id: str, customer_request: str) -> dict[str, Any]:
         if not self.database.run_exists(run_id):
@@ -93,7 +92,7 @@ class BedrockService:
             raise RuntimeError("Amazon Bedrock is not configured")
         import boto3
 
-        client = boto3.client("bedrock-runtime", region_name=os.getenv("AWS_REGION", "us-east-1"))
+        client = boto3.client("bedrock-runtime", region_name=self.config.aws_region)
         response = client.converse(
             modelId=self.model_id,
             system=[{"text": self._system_prompt(role)}],
@@ -220,7 +219,7 @@ class BedrockService:
 
             client = boto3.client(
                 "bedrock-runtime",
-                region_name=os.getenv("AWS_REGION", "us-east-1"),
+                region_name=self.config.aws_region,
             )
             prompt = (
                 "Return a JSON object with a 'delegations' array containing at most one object "
