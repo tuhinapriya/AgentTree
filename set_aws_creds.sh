@@ -6,6 +6,17 @@
 
 set -euo pipefail
 
+is_sourced=false
+if [[ -n "${BASH_VERSION:-}" ]]; then
+    if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+        is_sourced=true
+    fi
+elif [[ -n "${ZSH_VERSION:-}" ]]; then
+    case "${ZSH_EVAL_CONTEXT:-}" in
+        *:file) is_sourced=true ;;
+    esac
+fi
+
 persist_creds=true
 if [[ "${1:-}" == "--session-only" ]]; then
     persist_creds=false
@@ -14,7 +25,7 @@ elif [[ $# -gt 0 ]]; then
     exit 1
 fi
 
-if [[ "$persist_creds" == false && "${BASH_SOURCE[0]}" == "$0" ]]; then
+if [[ "$persist_creds" == false && "$is_sourced" == false ]]; then
     echo "ERROR: --session-only updates only the current shell, so this script must be sourced."
     echo "Use: source set_aws_creds.sh --session-only"
     echo "Or run without --session-only to persist credentials in ~/.aws_workshop_env."
