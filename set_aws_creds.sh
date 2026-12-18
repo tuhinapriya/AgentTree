@@ -14,6 +14,13 @@ elif [[ $# -gt 0 ]]; then
     exit 1
 fi
 
+if [[ "$persist_creds" == false && "${BASH_SOURCE[0]}" == "$0" ]]; then
+    echo "ERROR: --session-only updates only the current shell, so this script must be sourced."
+    echo "Use: source set_aws_creds.sh --session-only"
+    echo "Or run without --session-only to persist credentials in ~/.aws_workshop_env."
+    exit 1
+fi
+
 echo "Paste your AWS credential lines from Workshop Studio, then press Enter on a blank line:"
 
 key_id=""
