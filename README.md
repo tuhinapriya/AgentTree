@@ -42,7 +42,7 @@ From the repository root:
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install -r backend/requirements.txt
+python -m pip install -r backend/requirements-dev.txt
 cd frontend
 npm ci
 cd ..
@@ -91,6 +91,8 @@ The system is organized around a few core execution patterns:
 
 This yields a clear operational flow: delegate, validate, stage, and commit.
 
+See [docs/architecture.md](docs/architecture.md) for a code-level component and persistence map.
+
 ## Model-driven demo configuration
 
 To run the live Bedrock-backed flow, configure AWS credentials in the shell used to start the backend:
@@ -101,6 +103,14 @@ export AWS_BEDROCK_MODEL_ID=amazon.nova-micro-v1:0
 ```
 
 The selected AWS identity must have permission to call the configured Bedrock model.
+
+Optional runtime configuration:
+
+- `AGENTTREE_BASE_URL` to override worker/CLI backend URL defaults.
+- `AGENTTREE_CORS_ORIGINS` (comma-separated) and `AGENTTREE_CORS_ORIGIN_REGEX`.
+- `AGENTTREE_WORKER_READY_TIMEOUT_SECONDS`, `AGENTTREE_WORKER_REQUEST_TIMEOUT_SECONDS`,
+  `AGENTTREE_WORKER_MODEL_TIMEOUT_SECONDS`, `AGENTTREE_WORKER_MAX_TURNS`.
+- `AGENTTREE_LIVE_DEMO_FALLBACK_ENABLED=false` to fail fast instead of automatic controlled fallback.
 
 ## Useful commands
 
@@ -127,6 +137,8 @@ npm run build
 ```
 
 The repository includes both a deterministic acceptance flow and a live Bedrock-backed execution path. The no-AWS fallback validates the expected transaction behavior without requiring cloud resources.
+
+GitHub Actions CI now runs the same backend and frontend checks on pull requests and on pushes to `main`.
 
 ## Scope and limits
 

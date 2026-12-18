@@ -1,6 +1,18 @@
 #!/bin/bash
 # Re-run this script any time your credentials expire or you open a new terminal.
-# Usage: bash set_aws_creds.sh  (then open a new terminal, or run: source ~/.aws_workshop_env)
+# Usage:
+#   bash set_aws_creds.sh                 # persist to ~/.aws_workshop_env (default)
+#   bash set_aws_creds.sh --session-only  # export only for this shell
+
+set -euo pipefail
+
+persist_creds=true
+if [[ "${1:-}" == "--session-only" ]]; then
+    persist_creds=false
+elif [[ $# -gt 0 ]]; then
+    echo "Usage: bash set_aws_creds.sh [--session-only]"
+    exit 1
+fi
 
 echo "Paste your AWS credential lines from Workshop Studio, then press Enter on a blank line:"
 
@@ -43,30 +55,41 @@ export AWS_SECRET_ACCESS_KEY="$secret_key"
 export AWS_SESSION_TOKEN="$session_token"
 export AWS_DEFAULT_REGION="$region"
 
-# Persist for all future terminal windows by writing to a dedicated file
-AWS_ENV_FILE="$HOME/.aws_workshop_env"
-# The file contains temporary credentials; restrict access to this user.
-umask 077
-cat > "$AWS_ENV_FILE" << EOF
+if [[ "$persist_creds" == true ]]; then
+    # Persist for all future terminal windows by writing to a dedicated file.
+    AWS_ENV_FILE="$HOME/.aws_workshop_env"
+    # The file contains temporary credentials; restrict access to this user.
+    umask 077
+    cat > "$AWS_ENV_FILE" << EOF
 export AWS_ACCESS_KEY_ID="$key_id"
 export AWS_SECRET_ACCESS_KEY="$secret_key"
 export AWS_SESSION_TOKEN="$session_token"
 export AWS_DEFAULT_REGION="$region"
 EOF
-chmod 600 "$AWS_ENV_FILE"
+    chmod 600 "$AWS_ENV_FILE"
 
-# Add a one-time source line to your shell profile so new terminals load it automatically
-if [[ "$SHELL" == */zsh ]]; then
-    SHELL_RC="$HOME/.zshrc"
-else
-    SHELL_RC="$HOME/.bashrc"
-fi
-if ! grep -q "aws_workshop_env" "$SHELL_RC" 2>/dev/null; then
-    echo "" >> "$SHELL_RC"
-    echo "source $HOME/.aws_workshop_env" >> "$SHELL_RC"
-    echo "Added auto-load line to $SHELL_RC"
+    # Add a one-time source line to your shell profile so new terminals load it automatically.
+    if [[ "$SHELL" == */zsh ]]; then
+        SHELL_RC="$HOME/.zshrc"
+    else
+        SHELL_RC="$HOME/.bashrc"
+    fi
+    if ! grep -q "aws_workshop_env" "$SHELL_RC" 2>/dev/null; then
+        echo "" >> "$SHELL_RC"
+        echo "source $HOME/.aws_workshop_env" >> "$SHELL_RC"
+        echo "Added auto-load line to $SHELL_RC"
+    fi
 fi
 
 echo -e "\nCredentials saved. Verifying with AWS..."
-aws sts get-caller-identity
-echo -e "\nOpen a new terminal window (or run: source ~/.aws_workshop_env) to use these credentials there too."
+if command -v aws >/dev/null 2>&1; then
+    aws sts get-caller-identity
+else
+    echo "AWS CLI not found; skipping identity verification."
+fi
+
+if [[ "$persist_creds" == true ]]; then
+    echo -e "\nOpen a new terminal window (or run: source ~/.aws_workshop_env) to use these credentials there too."
+else
+    echo -e "\nSession-only mode enabled. Re-run this script in each new terminal."
+fi
