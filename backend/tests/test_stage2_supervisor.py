@@ -3,7 +3,10 @@ import signal
 
 from fastapi.testclient import TestClient
 
+from backend.app.db import AgentTreeDB
 from backend.app.main import build_app
+from backend.app.services.hierarchy import HierarchyService
+from backend.app.services.supervisor import SupervisorService
 
 
 def _create_run(client, run_id):
@@ -141,3 +144,28 @@ def test_worker_stderr_after_ready_does_not_break_running_process(tmp_path, monk
 
     cleanup_response = client.post(f"/runs/{run_id}/cleanup")
     assert cleanup_response.status_code == 200
+
+
+def test_cleanup_run_clears_failed_agent_stderr_drainers(tmp_path):
+    database = AgentTreeDB(str(tmp_path / "stage2-failed-cleanup.db"))
+    hierarchy = HierarchyService(database)
+    supervisor = SupervisorService(database)
+    run_id = "run-stage2-failed-cleanup"
+
+    hierarchy.create_run(run_id)
+    hierarchy.create_agent(run_id, "parent-agent", "parent", None, [])
+    hierarchy.create_agent(run_id, "order-agent", "order", "parent-agent", ["read_order", "stage_refund"])
+    hierarchy.create_agent(run_id, "account-agent", "account", "parent-agent", ["read_account", "stage_promo_credit"])
+    launch = supervisor.launch(run_id, ["account-agent"])
+    pid = launch["started"][0]["pid"]
+    os.kill(pid, signal.SIGKILL)
+
+    supervisor.monitor_run(run_id)
+    assert database.get_agent(run_id, "account-agent")["status"] == "FAILED"
+    assert run_id in supervisor._stderr_drainers
+    assert "account-agent" in supervisor._stderr_drainers[run_id]
+
+    supervisor.cleanup_run(run_id)
+
+    assert run_id not in supervisor._stderr_drainers
+    assert run_id not in supervisor.processes

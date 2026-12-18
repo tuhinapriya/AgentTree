@@ -129,17 +129,7 @@ class SupervisorService:
             raise ValueError(f"Unable to terminate agent '{agent_id}'")
 
         exit_code = process.returncode if process is not None else None
-        if process is not None and process.stderr is not None:
-            try:
-                process.stderr.close()
-            except Exception:
-                pass
-
-        drainer = self._stderr_drainers.get(run_id, {}).pop(agent_id, None)
-        if drainer is not None:
-            drainer.join(timeout=0.2)
-        if not self._stderr_drainers.get(run_id):
-            self._stderr_drainers.pop(run_id, None)
+        self._cleanup_agent_stderr_drain(run_id, agent_id, process)
 
         self.database.update_agent_state(
             run_id=run_id,
@@ -245,6 +235,7 @@ class SupervisorService:
             except ValueError:
                 pass
 
+        self._cleanup_run_stderr_drains(run_id)
         self.processes.pop(run_id, None)
         self._sync_run_status(run_id)
         return {"run_id": run_id, "status": "CLEANED"}
@@ -352,3 +343,28 @@ class SupervisorService:
         )
         thread.start()
         self._stderr_drainers.setdefault(run_id, {})[agent_id] = thread
+
+    def _cleanup_agent_stderr_drain(
+        self,
+        run_id: str,
+        agent_id: str,
+        process: subprocess.Popen | None,
+    ) -> None:
+        if process is not None and process.stderr is not None:
+            try:
+                process.stderr.close()
+            except Exception:
+                pass
+        drainer = self._stderr_drainers.get(run_id, {}).pop(agent_id, None)
+        if drainer is not None:
+            drainer.join(timeout=0.2)
+        if not self._stderr_drainers.get(run_id):
+            self._stderr_drainers.pop(run_id, None)
+
+    def _cleanup_run_stderr_drains(self, run_id: str) -> None:
+        run_drainers = self._stderr_drainers.get(run_id, {})
+        if not run_drainers:
+            return
+        for agent_id in list(run_drainers):
+            process = self.processes.get(run_id, {}).get(agent_id)
+            self._cleanup_agent_stderr_drain(run_id, agent_id, process)
