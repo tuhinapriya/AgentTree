@@ -3,7 +3,10 @@ import signal
 
 from fastapi.testclient import TestClient
 
+from backend.app.db import AgentTreeDB
 from backend.app.main import build_app
+from backend.app.services.hierarchy import HierarchyService
+from backend.app.services.supervisor import SupervisorService
 
 
 def _create_run(client, run_id):
@@ -115,3 +118,54 @@ def test_cleanup_removes_orphans(tmp_path):
         raise AssertionError("Process should not still exist after cleanup")
     except ProcessLookupError:
         pass
+
+
+def test_worker_stderr_after_ready_does_not_break_running_process(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENTTREE_WORKER_EMIT_STDERR_AFTER_READY", "1")
+    app = build_app(str(tmp_path / "stage2-stderr.db"))
+    client = TestClient(app)
+    run_id = "run-stage2-stderr"
+    _create_run(client, run_id)
+
+    launch_response = client.post(
+        f"/runs/{run_id}/supervise",
+        json={"agent_ids": ["account-agent"]},
+    )
+    assert launch_response.status_code == 200
+    pid = launch_response.json()["started"][0]["pid"]
+    os.kill(pid, 0)
+
+    monitor_response = client.post(f"/runs/{run_id}/monitor")
+    assert monitor_response.status_code == 200
+    monitored = next(
+        agent for agent in monitor_response.json()["agents"] if agent["agent_id"] == "account-agent"
+    )
+    assert monitored["status"] == "RUNNING"
+
+    cleanup_response = client.post(f"/runs/{run_id}/cleanup")
+    assert cleanup_response.status_code == 200
+
+
+def test_cleanup_run_clears_failed_agent_stderr_drainers(tmp_path):
+    database = AgentTreeDB(str(tmp_path / "stage2-failed-cleanup.db"))
+    hierarchy = HierarchyService(database)
+    supervisor = SupervisorService(database)
+    run_id = "run-stage2-failed-cleanup"
+
+    hierarchy.create_run(run_id)
+    hierarchy.create_agent(run_id, "parent-agent", "parent", None, [])
+    hierarchy.create_agent(run_id, "order-agent", "order", "parent-agent", ["read_order", "stage_refund"])
+    hierarchy.create_agent(run_id, "account-agent", "account", "parent-agent", ["read_account", "stage_promo_credit"])
+    launch = supervisor.launch(run_id, ["account-agent"])
+    pid = launch["started"][0]["pid"]
+    os.kill(pid, signal.SIGKILL)
+
+    supervisor.monitor_run(run_id)
+    assert database.get_agent(run_id, "account-agent")["status"] == "FAILED"
+    assert run_id in supervisor._stderr_drainers
+    assert "account-agent" in supervisor._stderr_drainers[run_id]
+
+    supervisor.cleanup_run(run_id)
+
+    assert run_id not in supervisor._stderr_drainers
+    assert run_id not in supervisor.processes

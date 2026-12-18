@@ -4,20 +4,24 @@ import signal
 import subprocess
 import sys
 import threading
+import queue
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
 import psutil
 
+from backend.app.config import AppConfig
 from backend.app.services.demo_policy import EventOrigin
 
 
 class SupervisorService:
     def __init__(self, database):
         self.database = database
+        self.config = AppConfig.from_env()
         self.gateway = None
         self.processes: dict[str, dict[str, Any]] = {}
+        self._stderr_drainers: dict[str, dict[str, threading.Thread]] = {}
 
     def _process_alive(self, pid: int) -> bool:
         try:
@@ -125,6 +129,7 @@ class SupervisorService:
             raise ValueError(f"Unable to terminate agent '{agent_id}'")
 
         exit_code = process.returncode if process is not None else None
+        self._cleanup_agent_stderr_drain(run_id, agent_id, process)
 
         self.database.update_agent_state(
             run_id=run_id,
@@ -230,6 +235,7 @@ class SupervisorService:
             except ValueError:
                 pass
 
+        self._cleanup_run_stderr_drains(run_id)
         self.processes.pop(run_id, None)
         self._sync_run_status(run_id)
         return {"run_id": run_id, "status": "CLEANED"}
@@ -253,18 +259,21 @@ class SupervisorService:
         if task and credential:
             worker_env["AGENTTREE_TASK"] = task
             worker_env["AGENTTREE_CREDENTIAL"] = credential
-            worker_env["AGENTTREE_BASE_URL"] = os.getenv("AGENTTREE_BASE_URL", "http://127.0.0.1:8000")
+            worker_env["AGENTTREE_BASE_URL"] = self.config.agenttree_base_url
+            worker_env["AGENTTREE_WORKER_MAX_TURNS"] = str(self.config.worker_max_turns)
+            worker_env["AGENTTREE_WORKER_REQUEST_TIMEOUT_SECONDS"] = str(self.config.worker_request_timeout_seconds)
+            worker_env["AGENTTREE_WORKER_MODEL_TIMEOUT_SECONDS"] = str(self.config.worker_model_timeout_seconds)
         process = subprocess.Popen(
             command,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
             text=True,
             env=worker_env,
             start_new_session=True,
         )
         try:
-            ready_line = process.stdout.readline() if process.stdout is not None else ""
+            ready_line = self._read_worker_ready_line(process, self.config.worker_ready_timeout_seconds)
             ready = json.loads(ready_line)
             if (
                 ready.get("type") != "WORKER_READY"
@@ -274,12 +283,88 @@ class SupervisorService:
                 or ready.get("pid") != process.pid
             ):
                 raise RuntimeError("Worker startup identity did not match the supervisor assignment")
-        except Exception:
+        except Exception as exc:
             process.terminate()
             process.wait(timeout=5)
+            stderr = ""
+            if process.stderr is not None:
+                stderr = process.stderr.read(1000).strip()
             if process.stdout is not None:
                 process.stdout.close()
-            raise
+            if process.stderr is not None:
+                process.stderr.close()
+            detail = f" ({stderr})" if stderr else ""
+            raise RuntimeError(f"Worker failed to become ready{detail}") from exc
         if process.stdout is not None:
             process.stdout.close()
+        self._start_stderr_drain(run_id, agent["agent_id"], process.stderr)
         return process, ready
+
+    @staticmethod
+    def _read_worker_ready_line(process: subprocess.Popen, timeout_seconds: int) -> str:
+        if process.stdout is None:
+            raise RuntimeError("Worker stdout is unavailable")
+        result: queue.Queue[tuple[str, str | Exception]] = queue.Queue(maxsize=1)
+
+        def _reader() -> None:
+            try:
+                line = process.stdout.readline()
+                result.put(("line", line))
+            except Exception as exc:
+                result.put(("error", exc))
+
+        thread = threading.Thread(target=_reader, daemon=True)
+        thread.start()
+        try:
+            result_type, value = result.get(timeout=timeout_seconds)
+        except queue.Empty as exc:
+            raise RuntimeError(f"Worker did not emit WORKER_READY within {timeout_seconds}s") from exc
+        if result_type == "error":
+            raise RuntimeError("Worker startup stream failed") from value  # type: ignore[arg-type]
+        if not isinstance(value, str) or not value.strip():
+            raise RuntimeError("Worker exited before signaling readiness")
+        return value
+
+    def _start_stderr_drain(self, run_id: str, agent_id: str, stream) -> None:
+        if stream is None:
+            return
+
+        def _drain() -> None:
+            try:
+                for _ in iter(stream.readline, ""):
+                    pass
+            except Exception:
+                pass
+
+        thread = threading.Thread(
+            target=_drain,
+            name=f"agenttree-stderr-{run_id}-{agent_id}",
+            daemon=True,
+        )
+        thread.start()
+        self._stderr_drainers.setdefault(run_id, {})[agent_id] = thread
+
+    def _cleanup_agent_stderr_drain(
+        self,
+        run_id: str,
+        agent_id: str,
+        process: subprocess.Popen | None,
+    ) -> None:
+        if process is not None and process.stderr is not None:
+            try:
+                process.stderr.close()
+            except Exception:
+                pass
+        drainer = self._stderr_drainers.get(run_id, {}).pop(agent_id, None)
+        if drainer is not None:
+            drainer.join(timeout=0.2)
+        if not self._stderr_drainers.get(run_id):
+            self._stderr_drainers.pop(run_id, None)
+
+    def _cleanup_run_stderr_drains(self, run_id: str) -> None:
+        run_drainers = self._stderr_drainers.get(run_id, {})
+        if not run_drainers:
+            return
+        for agent_id in list(run_drainers):
+            process = self.processes.get(run_id, {}).get(agent_id)
+            self._cleanup_agent_stderr_drain(run_id, agent_id, process)

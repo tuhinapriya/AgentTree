@@ -8,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from backend.app.config import AppConfig
 from backend.app.db import AgentTreeDB
 from backend.app.services.aws_observability import AWSObservabilityService
 from backend.app.services.bedrock import BedrockService
@@ -34,6 +35,7 @@ class DemoStart(BaseModel):
 
 
 def build_app(database_path: Optional[str] = None) -> FastAPI:
+    config = AppConfig.from_env()
     database = AgentTreeDB(database_path)
     service = HierarchyService(database)
     supervisor = SupervisorService(database)
@@ -47,14 +49,9 @@ def build_app(database_path: Optional[str] = None) -> FastAPI:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[
-            "http://localhost:5173",
-            "http://localhost:5174",
-            "http://127.0.0.1:5173",
-            "http://127.0.0.1:5174",
-            "http://0.0.0.0:5173",
-            "http://0.0.0.0:5174",
+            *config.cors_origins,
         ],
-        allow_origin_regex=r"https?://(localhost|127\.0\.0\.1):517[3-9]",
+        allow_origin_regex=config.cors_origin_regex,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
@@ -84,6 +81,15 @@ def build_app(database_path: Optional[str] = None) -> FastAPI:
                 "mode": "MODEL",
             }
         except Exception as exc:
+            if not config.live_demo_fallback_enabled:
+                demo_jobs[run_id] = {
+                    "status": "FAILED",
+                    "started_at": demo_jobs[run_id]["started_at"],
+                    "finished_at": datetime.now(timezone.utc).isoformat(),
+                    "error": str(exc),
+                    "mode": "MODEL",
+                }
+                return
             try:
                 from demo.run_demo import run_demo_sequence
 
