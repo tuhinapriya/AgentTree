@@ -34,7 +34,7 @@ Modern agent systems need role-based authorization, pre-commit checkpoints, isol
 ## Requirements
 
 - Python 3.11 or newer
-- Node.js 20 or newer and npm
+- Node.js 22.19 or newer and npm
 - AWS credentials and Bedrock model access for the live model-driven flow
 - Optional no-AWS deterministic fallback for local validation and demos
 
