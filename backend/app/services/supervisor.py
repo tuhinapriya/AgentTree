@@ -21,6 +21,7 @@ class SupervisorService:
         self.config = AppConfig.from_env()
         self.gateway = None
         self.processes: dict[str, dict[str, Any]] = {}
+        self._stderr_drainers: dict[str, dict[str, threading.Thread]] = {}
 
     def _process_alive(self, pid: int) -> bool:
         try:
@@ -128,6 +129,17 @@ class SupervisorService:
             raise ValueError(f"Unable to terminate agent '{agent_id}'")
 
         exit_code = process.returncode if process is not None else None
+        if process is not None and process.stderr is not None:
+            try:
+                process.stderr.close()
+            except Exception:
+                pass
+
+        drainer = self._stderr_drainers.get(run_id, {}).pop(agent_id, None)
+        if drainer is not None:
+            drainer.join(timeout=0.2)
+        if not self._stderr_drainers.get(run_id):
+            self._stderr_drainers.pop(run_id, None)
 
         self.database.update_agent_state(
             run_id=run_id,
@@ -294,8 +306,7 @@ class SupervisorService:
             raise RuntimeError(f"Worker failed to become ready{detail}") from exc
         if process.stdout is not None:
             process.stdout.close()
-        if process.stderr is not None:
-            process.stderr.close()
+        self._start_stderr_drain(run_id, agent["agent_id"], process.stderr)
         return process, ready
 
     @staticmethod
@@ -322,3 +333,22 @@ class SupervisorService:
         if not isinstance(value, str) or not value.strip():
             raise RuntimeError("Worker exited before signaling readiness")
         return value
+
+    def _start_stderr_drain(self, run_id: str, agent_id: str, stream) -> None:
+        if stream is None:
+            return
+
+        def _drain() -> None:
+            try:
+                for _ in iter(stream.readline, ""):
+                    pass
+            except Exception:
+                pass
+
+        thread = threading.Thread(
+            target=_drain,
+            name=f"agenttree-stderr-{run_id}-{agent_id}",
+            daemon=True,
+        )
+        thread.start()
+        self._stderr_drainers.setdefault(run_id, {})[agent_id] = thread

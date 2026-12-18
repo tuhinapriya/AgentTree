@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import signal
+import sys
 import threading
 import time
 from datetime import datetime, timezone
@@ -31,6 +32,8 @@ def main() -> int:
         "pid": os.getpid(),
         "created_at": datetime.now(timezone.utc).isoformat(),
     }), flush=True)
+    if os.getenv("AGENTTREE_WORKER_EMIT_STDERR_AFTER_READY"):
+        print("worker-ready-stderr", file=sys.stderr, flush=True)
 
     task = os.getenv("AGENTTREE_TASK")
     credential = os.getenv("AGENTTREE_CREDENTIAL")

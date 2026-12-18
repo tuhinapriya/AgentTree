@@ -115,3 +115,29 @@ def test_cleanup_removes_orphans(tmp_path):
         raise AssertionError("Process should not still exist after cleanup")
     except ProcessLookupError:
         pass
+
+
+def test_worker_stderr_after_ready_does_not_break_running_process(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENTTREE_WORKER_EMIT_STDERR_AFTER_READY", "1")
+    app = build_app(str(tmp_path / "stage2-stderr.db"))
+    client = TestClient(app)
+    run_id = "run-stage2-stderr"
+    _create_run(client, run_id)
+
+    launch_response = client.post(
+        f"/runs/{run_id}/supervise",
+        json={"agent_ids": ["account-agent"]},
+    )
+    assert launch_response.status_code == 200
+    pid = launch_response.json()["started"][0]["pid"]
+    os.kill(pid, 0)
+
+    monitor_response = client.post(f"/runs/{run_id}/monitor")
+    assert monitor_response.status_code == 200
+    monitored = next(
+        agent for agent in monitor_response.json()["agents"] if agent["agent_id"] == "account-agent"
+    )
+    assert monitored["status"] == "RUNNING"
+
+    cleanup_response = client.post(f"/runs/{run_id}/cleanup")
+    assert cleanup_response.status_code == 200
