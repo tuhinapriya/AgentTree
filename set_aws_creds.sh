@@ -1,7 +1,8 @@
 #!/bin/bash
+# Session-only AWS credential loader.
 # Re-run this script any time your credentials expire or you open a new terminal.
 # Usage:
-#   bash set_aws_creds.sh                 # persist to ~/.aws_workshop_env (default)
+#   source set_aws_creds.sh
 #   source set_aws_creds.sh --session-only
 
 is_sourced=false
@@ -18,18 +19,14 @@ if [[ "$is_sourced" == false ]]; then
 fi
 
 main() {
-    local persist_creds=true
-    if [[ "${1:-}" == "--session-only" ]]; then
-        persist_creds=false
-    elif [[ $# -gt 0 ]]; then
-        echo "Usage: bash set_aws_creds.sh [--session-only]" >&2
+    if [[ "${1:-}" != "" && "${1:-}" != "--session-only" ]] || [[ $# -gt 1 ]]; then
+        echo "Usage: source set_aws_creds.sh [--session-only]" >&2
         return 1
     fi
 
-    if [[ "$persist_creds" == false && "$is_sourced" == false ]]; then
-        echo "ERROR: --session-only updates only the current shell, so this script must be sourced." >&2
+    if [[ "$is_sourced" == false ]]; then
+        echo "ERROR: This script updates only the current shell, so it must be sourced." >&2
         echo "Use: source set_aws_creds.sh --session-only" >&2
-        echo "Or run without --session-only to persist credentials in ~/.aws_workshop_env." >&2
         return 1
     fi
 
@@ -72,40 +69,14 @@ main() {
     export AWS_SESSION_TOKEN="$session_token"
     export AWS_DEFAULT_REGION="$region"
 
-    if [[ "$persist_creds" == true ]]; then
-        local aws_env_file="$HOME/.aws_workshop_env"
-        local shell_rc="$HOME/.bashrc"
-        umask 077
-        cat > "$aws_env_file" << EOF
-export AWS_ACCESS_KEY_ID="$key_id"
-export AWS_SECRET_ACCESS_KEY="$secret_key"
-export AWS_SESSION_TOKEN="$session_token"
-export AWS_DEFAULT_REGION="$region"
-EOF
-        chmod 600 "$aws_env_file"
-
-        if [[ "$SHELL" == */zsh ]]; then
-            shell_rc="$HOME/.zshrc"
-        fi
-        if ! grep -q "aws_workshop_env" "$shell_rc" 2>/dev/null; then
-            echo "" >> "$shell_rc"
-            echo "source $HOME/.aws_workshop_env" >> "$shell_rc"
-            echo "Added auto-load line to $shell_rc"
-        fi
-    fi
-
-    echo -e "\nCredentials saved. Verifying with AWS..."
+    echo -e "\nCredentials loaded in current shell. Verifying with AWS..."
     if command -v aws >/dev/null 2>&1; then
         aws sts get-caller-identity
     else
         echo "AWS CLI not found; skipping identity verification."
     fi
 
-    if [[ "$persist_creds" == true ]]; then
-        echo -e "\nOpen a new terminal window (or run: source ~/.aws_workshop_env) to use these credentials there too."
-    else
-        echo -e "\nSession-only mode enabled. Re-run this script in each new terminal."
-    fi
+    echo -e "\nSession-only mode enabled. Re-run this script in each new terminal."
 }
 
 if main "$@"; then
