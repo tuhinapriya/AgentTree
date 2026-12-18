@@ -59,3 +59,60 @@ EOF
         check=False,
     )
     assert result.returncode == 0, result.stderr or result.stdout
+
+
+@pytest.mark.parametrize("shell_name", ["bash", "zsh"])
+def test_sourced_session_only_keeps_caller_shell_options_on_success(shell_name: str):
+    shell = _require_shell(shell_name)
+    command = f"""
+set +e
+set +u
+set +o pipefail 2>/dev/null || true
+before="$(set -o | awk '$1=="errexit" || $1=="nounset" || $1=="pipefail" {{print $1":"$2}}' | tr '\\n' ' ')"
+aws() {{ return 0; }}
+source "{SCRIPT}" --session-only <<'EOF'
+AWS_ACCESS_KEY_ID=AKIAEXAMPLE
+AWS_SECRET_ACCESS_KEY=secret
+AWS_SESSION_TOKEN=token
+
+EOF
+after="$(set -o | awk '$1=="errexit" || $1=="nounset" || $1=="pipefail" {{print $1":"$2}}' | tr '\\n' ' ')"
+[ "$before" = "$after" ]
+"""
+    result = subprocess.run(
+        [shell, "-c", command],
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+@pytest.mark.parametrize("shell_name", ["bash", "zsh"])
+def test_sourced_session_only_keeps_caller_shell_options_on_failure(shell_name: str):
+    shell = _require_shell(shell_name)
+    command = f"""
+set +e
+set +u
+set +o pipefail 2>/dev/null || true
+before="$(set -o | awk '$1=="errexit" || $1=="nounset" || $1=="pipefail" {{print $1":"$2}}' | tr '\\n' ' ')"
+if source "{SCRIPT}" --session-only <<'EOF'
+AWS_ACCESS_KEY_ID=AKIAEXAMPLE
+AWS_SECRET_ACCESS_KEY=secret
+
+EOF
+then
+  exit 1
+fi
+after="$(set -o | awk '$1=="errexit" || $1=="nounset" || $1=="pipefail" {{print $1":"$2}}' | tr '\\n' ' ')"
+[ "$before" = "$after" ]
+"""
+    result = subprocess.run(
+        [shell, "-c", command],
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
