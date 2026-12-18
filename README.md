@@ -98,6 +98,7 @@ See [docs/architecture.md](docs/architecture.md) for a code-level component and 
 To run the live Bedrock-backed flow, configure AWS credentials in the shell used to start the backend:
 
 ```bash
+source ./set_aws_creds.sh --session-only
 export AWS_REGION=us-east-1
 export AWS_BEDROCK_MODEL_ID=amazon.nova-micro-v1:0
 ```
